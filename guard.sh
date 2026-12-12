@@ -9,13 +9,39 @@
 # (config.sh): on pro and max the 5-hour and weekly windows; on ultra the weekly
 # window and the day's budget (pace.jq), so a week's usage is paced across its
 # seven days.
+# On pro it also runs subagents one at a time (pro_sequential, on by default):
+# a launch is refused while another subagent of the same session is running.
 # shellcheck source=config.sh
 . "$(dirname "$0")/config.sh"
 f="$HOME/.claude/usage-guard.json"
-[ -r "$f" ] || exit 0
 now=$(date +%s)
-tool=$(jq -r '.tool_name // empty' 2>/dev/null)
+input=$(cat)
+tool=$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null)
 case "$tool" in Agent|Workflow) ;; *) exit 0 ;; esac
+# One subagent at a time on pro. Claude Code keeps each subagent's transcript
+# beside its session's, in <session>/subagents/agent-<id>.jsonl, with an
+# agent-<id>.meta.json that gains "finished": true when the subagent ends. A
+# subagent counts as running while its meta lacks that flag and its transcript
+# changed in the last USAGE_GUARD_STALE_MIN minutes (default 20), so one that
+# was killed before it could finish stops counting on its own.
+if [ "$plan" = pro ] && [ "$(conf_get pro_sequential on)" != off ]; then
+  tp=$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)
+  sub="${tp%.jsonl}/subagents"
+  if [ -n "$tp" ] && [ -d "$sub" ]; then
+    stale=$(( ${USAGE_GUARD_STALE_MIN:-20} * 60 ))
+    for m in "$sub"/agent-*.meta.json; do
+      [ -f "$m" ] || continue
+      [ "$(jq -r '.finished // false' "$m" 2>/dev/null)" = true ] && continue
+      t="${m%.meta.json}.jsonl"
+      mt=$(file_mtime "$t" 2>/dev/null || file_mtime "$m")
+      [ $((now - ${mt:-0})) -lt "$stale" ] || continue
+      d=$(jq -r '.description // "a subagent"' "$m" 2>/dev/null)
+      echo "Usage guard: on the Pro plan subagents run one at a time, and \"${d}\" ($(basename "${m%.meta.json}")) is still running. Do not launch another now: wait for its completion notice, verify its work, then launch the next. Meanwhile, finish and verify what is already in flight. (pro_sequential=off in ~/.claude/usage-guard.conf turns this rule off; only the user sets it.)" >&2
+      exit 2
+    done
+  fi
+fi
+[ -r "$f" ] || exit 0
 over=""; opens="it resets"
 case "$plan" in ultra) windows=seven_day ;; *) windows="five_hour seven_day" ;; esac
 for w in $windows; do

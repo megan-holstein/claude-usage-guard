@@ -49,6 +49,12 @@ On Linux, remove the crontab line yourself if you added one.
 
 With `plan=auto` the guard reads the plan from the account record Claude Code keeps in `~/.claude.json` (`oauthAccount.organizationType` and `organizationRateLimitTier`), every time the status line or the hook runs. A login rewrites that record, so after you log out and in to an account on another plan, the next status-line refresh shows that plan's line and the guard enforces its windows. `claude_pro` reads as Pro, `claude_max` as Max, and `claude_ultra`, or `claude_max` with a rate-limit tier ending in `_20x`, as Ultra (an Ultra login has been seen reporting that pair). Logged out, or with a type it does not recognize, the guard falls back to Max. If the guess is wrong for your account, pin the plan by setting `plan=pro`, `plan=max` or `plan=ultra`, which outranks the login.
 
+## One subagent at a time (Claude Pro)
+
+On `pro` the guard also runs subagents one after another: it refuses a new launch while another subagent of the same session is still running, and the refusal names that subagent. A Pro window is small, and agents that run side by side spend tokens coordinating, and each can go down a wrong path before the others' results could correct it. Max and Ultra are not affected. Set `pro_sequential=off` to allow several subagents at once on Pro.
+
+The guard reads what Claude Code records about each subagent beside the session's transcript (`<session>/subagents/agent-<id>.meta.json`, which gains `"finished": true` when the subagent ends). A subagent whose metadata lacks that flag counts as running until its transcript has gone 20 minutes unchanged (`USAGE_GUARD_STALE_MIN` in the environment changes the figure), so a subagent that was killed before it finished stops blocking on its own. This relies on a file layout Claude Code does not document; if a release changes it, the check finds no running subagent and lets every launch through.
+
 ## The daily budget (Claude Ultra)
 
 The weekly window is split into seven 24-hour days, counted back from the window's reset time (`rate_limits.seven_day.resets_at`). A day begins at the reset's time of day. A day's budget is set when the day begins:
@@ -76,6 +82,7 @@ Keys in `~/.claude/usage-guard.conf`, one `key=value` per line, `#` starts a com
 | `seven_day` | `90` | percent of the weekly window (every plan) |
 | `daily` | `90` | percent of the day's budget (`ultra`) |
 | `daily_warn` | `75` | percent of the day's budget at which the status line turns yellow (`ultra`) |
+| `pro_sequential` | `on` | on `pro`, refuses a new subagent while another subagent of the same session is running; `off` allows several at once |
 | `probe_time` | derived | local time the day-start probe runs, `HH:MM` (`ultra`); written by `install.sh` |
 
 Any limit also accepts `off`, which disables that check: `daily=off`. Delete a line to return to its default.
@@ -129,6 +136,7 @@ A hook refuses new subagent launches (the Agent and Workflow tools) once a usage
   `! touch ~/.claude/usage-guard-bypass`
   `! touch ~/.claude/usage-guard-bypass-today`
 - Tell each subagent to commit and push at every checkpoint, so a task that hits the hard cap stays resumable.
+- On Claude Pro it also refuses a launch while another subagent is running. That refusal needs no timer and no bypass lines: wait for the running subagent's completion notice, verify its work, then launch the next.
 ```
 
 ## Limitations

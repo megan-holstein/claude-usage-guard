@@ -9,6 +9,8 @@
 #   seven_day=90             percent of the weekly window (every plan)
 #   daily=90                 percent of the day's budget (ultra; pace.jq)
 #   daily_warn=75            the status line turns yellow here (ultra)
+#   pro_sequential=on        on pro, one subagent at a time (guard.sh); off
+#                            lets pro launch subagents side by side
 #   probe_time=00:59         local time the day-start probe runs (ultra);
 #                            install.sh derives it, probe.sh reads it
 # A limit is a percentage or `off`; each defaults to 90 (daily_warn to 75).

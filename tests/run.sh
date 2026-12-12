@@ -497,6 +497,65 @@ eq "re-running keeps one probe_time line" 1 "$(grep -c '^probe_time=' "$HOME/.cl
 sh "$ROOT/install.sh" --plan ultra --probe-time 04:15 > "$TMPROOT/o" 2>&1
 eq "--probe-time outranks the derived time" "probe_time=04:15" "$(grep '^probe_time=' "$HOME/.claude/usage-guard.conf")"
 
+# --- pro_sequential: one subagent at a time on pro ---------------------------
+# guard_tp <tool>: like guard, with a transcript_path whose subagents dir the
+# scenario fills.
+guard_tp() {
+  printf '{"tool_name":"%s","transcript_path":"%s"}' "$1" "$HOME/proj/sess.jsonl" > "$TMPROOT/in.json"
+  sh "$ROOT/guard.sh" < "$TMPROOT/in.json" > "$TMPROOT/out" 2> "$TMPROOT/err"
+  rc=$?
+  gerr=$(cat "$TMPROOT/err")
+}
+# subagent <id> <finished true|false> [minutes since the transcript changed]
+subagent() {
+  mkdir -p "$HOME/proj/sess/subagents"
+  if [ "$2" = true ]; then
+    printf '{"description":"task %s","finished":true}' "$1" > "$HOME/proj/sess/subagents/agent-$1.meta.json"
+  else
+    printf '{"description":"task %s"}' "$1" > "$HOME/proj/sess/subagents/agent-$1.meta.json"
+  fi
+  : > "$HOME/proj/sess/subagents/agent-$1.jsonl"
+  if [ -n "$3" ]; then
+    old=$(fmt_ts $(( $(date +%s) - $3 * 60 )))
+    touch -t "$old" "$HOME/proj/sess/subagents/agent-$1.jsonl" "$HOME/proj/sess/subagents/agent-$1.meta.json"
+  fi
+}
+fmt_ts() { date -u -d "@$1" +%Y%m%d%H%M.%S 2>/dev/null || date -u -r "$1" +%Y%m%d%H%M.%S; }
+
+new_home; set_conf plan=pro
+guard_tp Agent
+eq "pro: first subagent, no usage figure recorded, passes" 0 "$rc"
+subagent a1 false
+guard_tp Agent
+eq "pro: a second subagent while one runs is refused" 2 "$rc"
+has "pro: the refusal names the running subagent" "$gerr" "task a1"
+has "pro: the refusal names the off switch" "$gerr" "pro_sequential=off"
+guard_tp Workflow
+eq "pro: a workflow while a subagent runs is refused" 2 "$rc"
+guard_tp Bash
+eq "pro: other tools pass while a subagent runs" 0 "$rc"
+new_home; set_conf plan=pro; subagent a1 true
+guard_tp Agent
+eq "pro: a finished subagent does not block" 0 "$rc"
+new_home; set_conf plan=pro; subagent a1 false 30
+guard_tp Agent
+eq "pro: an unfinished subagent idle 30 minutes counts as gone" 0 "$rc"
+new_home; set_conf plan=pro pro_sequential=off; subagent a1 false
+guard_tp Agent
+eq "pro: pro_sequential=off allows a second subagent" 0 "$rc"
+for p in max ultra; do
+  new_home; set_conf plan=$p; subagent a1 false
+  guard_tp Agent
+  eq "$p: subagents run side by side" 0 "$rc"
+done
+new_home; set_conf plan=pro; subagent a1 false
+max_json 10 10 > /dev/null; write_json "$(max_json 10 10)"
+guard_tp Agent
+eq "pro: the one-at-a-time refusal holds under the usage limits too" 2 "$rc"
+new_home; set_conf plan=pro
+guard_tp Agent
+eq "pro: no subagents dir passes" 0 "$rc"
+
 echo
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]
