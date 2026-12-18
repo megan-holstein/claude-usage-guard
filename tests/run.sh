@@ -43,6 +43,11 @@ guard() {
   gerr=$(cat "$TMPROOT/err")
 }
 write_json() { printf '%s' "$1" > "$HOME/.claude/usage-guard.json"; }
+# at <epoch>: the time as the status line prints a reset, `Mon 1:00 AM`,
+# worked out here with %l rather than the script's %I so the check is independent.
+at() { (date -u -r "$1" '+%a %l:%M %p' 2>/dev/null || date -u -d "@$1" '+%a %l:%M %p') | tr -s ' '; }
+# rs <window>: ` (resets ...)` for the window in the recorded figure.
+rs() { printf ' (resets %s)' "$(at "$(jq -r ".rate_limits.$1.resets_at" "$HOME/.claude/usage-guard.json")")"; }
 
 # max_json <5h %> <7d %>: both windows reset in the future.
 max_json() {
@@ -64,13 +69,13 @@ ultra_json() { printf '{"rate_limits":{"seven_day":{"used_percentage":%s,"resets
 echo "--- max plan"
 new_home; set_conf plan=max
 statusline "$(max_json 12.7 34.2)"
-eq "max status line" "max · 5h 12% · 7d 34%" "$out"
+eq "max status line" "max · 5h 12%$(rs five_hour) · 7d 34%$(rs seven_day)" "$out"
 new_home; set_conf plan=pro
 statusline "$(max_json 12 34)"
-eq "pro status line" "pro · 5h 12% · 7d 34%" "$out"
+eq "pro status line" "pro · 5h 12%$(rs five_hour) · 7d 34%$(rs seven_day)" "$out"
 new_home
 statusline "$(max_json 12 34)"
-eq "logged out, no account record: max" "max · 5h 12% · 7d 34%" "$out"
+eq "logged out, no account record: max" "max · 5h 12%$(rs five_hour) · 7d 34%$(rs seven_day)" "$out"
 
 echo "--- plan=auto: the plan follows the login"
 # login <organizationType> <organizationRateLimitTier>: writes the account record.
@@ -78,27 +83,27 @@ login() { printf '{"oauthAccount":{"organizationType":"%s","organizationRateLimi
 new_home
 login claude_pro default_claude_ai
 statusline "$(max_json 12 34)"
-eq "no plan line: a Pro login shows pro" "pro · 5h 12% · 7d 34%" "$out"
+eq "no plan line: a Pro login shows pro" "pro · 5h 12%$(rs five_hour) · 7d 34%$(rs seven_day)" "$out"
 set_conf plan=auto
 login claude_max default_claude_max_5x
 statusline "$(max_json 12 34)"
-eq "plan=auto: a Max login shows max" "max · 5h 12% · 7d 34%" "$out"
+eq "plan=auto: a Max login shows max" "max · 5h 12%$(rs five_hour) · 7d 34%$(rs seven_day)" "$out"
 ultra_week 4
 login claude_max default_claude_max_20x
 statusline "$(ultra_json 20)"
-has "plan=auto: a Max 20x login shows the ultra line" "$(plain "$out")" "ultra · 7d 20% · day 4/7"
+has "plan=auto: a Max 20x login shows the ultra line" "$(plain "$out")" "ultra · 7d 20%$(rs seven_day) · day 4/7"
 login claude_ultra default_claude_ultra
 statusline "$(ultra_json 20)"
 has "plan=auto: an Ultra login shows the ultra line" "$(plain "$out")" "ultra · 7d 20%"
 login claude_pro default_claude_ai
 statusline "$(max_json 12 34)"
-eq "logging out of Ultra and in to Pro switches the line" "pro · 5h 12% · 7d 34%" "$out"
+eq "logging out of Ultra and in to Pro switches the line" "pro · 5h 12%$(rs five_hour) · 7d 34%$(rs seven_day)" "$out"
 write_json "$(max_json 95 10)"
 guard Agent
 eq "plan=auto on Pro enforces the 5-hour window" 2 "$rc"
 printf '{"oauthAccount":null}' > "$HOME/.claude.json"
 statusline "$(max_json 12 34)"
-eq "logged out: max" "max · 5h 12% · 7d 34%" "$out"
+eq "logged out: max" "max · 5h 12%$(rs five_hour) · 7d 34%$(rs seven_day)" "$out"
 set_conf plan=ultra
 login claude_pro default_claude_ai
 statusline "$(ultra_json 20)"
@@ -140,13 +145,27 @@ new_home; set_conf plan=max
 guard Agent
 eq "no recorded figure: passes" 0 "$rc"
 
+echo "--- reset times"
+# 2030-01-01 is a Tuesday; the suite runs in UTC.
+new_home; set_conf plan=pro
+statusline '{"rate_limits":{"five_hour":{"used_percentage":12,"resets_at":1893459600},"seven_day":{"used_percentage":34,"resets_at":1893839400}}}'
+eq "pro: both resets, no leading zero on the hour" "pro · 5h 12% (resets Tue 1:00 AM) · 7d 34% (resets Sat 10:30 AM)" "$out"
+statusline '{"rate_limits":{"five_hour":{"used_percentage":12,"resets_at":1893502800},"seven_day":{"used_percentage":34,"resets_at":1893456000}}}'
+eq "pro: afternoon and midnight resets" "pro · 5h 12% (resets Tue 1:00 PM) · 7d 34% (resets Tue 12:00 AM)" "$out"
+statusline '{"rate_limits":{"seven_day":{"used_percentage":34,"resets_at":1893459600}}}'
+eq "pro: a window without a reading shows no reset" "pro · 5h ?% · 7d 34% (resets Tue 1:00 AM)" "$out"
+new_home; set_conf plan=ultra
+statusline '{"rate_limits":{"seven_day":{"used_percentage":0,"resets_at":1893459600}}}'
+has "ultra: the weekly reset only" "$(plain "$out")" "ultra · 7d 0% (resets Tue 1:00 AM) · day "
+lacks "ultra: no 5-hour reset" "$(plain "$out")" "5h"
+
 echo "--- a new session, before its first response (no rate_limits)"
 new_home; set_conf plan=max
 statusline '{"model":{"id":"x"}}'
 eq "max: nothing recorded yet shows ?" "max · 5h ?% · 7d ?%" "$out"
 write_json "$(max_json 12 34)"
 statusline '{"model":{"id":"x"}}'
-eq "max: shows the recorded figure" "max · 5h 12% · 7d 34%" "$out"
+eq "max: shows the recorded figure" "max · 5h 12%$(rs five_hour) · 7d 34%$(rs seven_day)" "$out"
 has "...and leaves the recorded figure in place" "$(cat "$HOME/.claude/usage-guard.json")" "rate_limits"
 write_json "$(max_json 95 10)"
 statusline '{"model":{"id":"x"}}'
@@ -155,7 +174,7 @@ eq "...so the guard still refuses over the limit" 2 "$rc"
 now=$(date +%s)
 write_json "{\"rate_limits\":{\"five_hour\":{\"used_percentage\":99,\"resets_at\":$((now - 10))},\"seven_day\":{\"used_percentage\":5,\"resets_at\":$((now + 9999))}}}"
 statusline '{"model":{"id":"x"}}'
-eq "max: a recorded window that has reset shows ?" "max · 5h ?% · 7d 5%" "$out"
+eq "max: a recorded window that has reset shows ?" "max · 5h ?% · 7d 5%$(rs seven_day)" "$out"
 new_home; set_conf plan=ultra
 ultra_week 4
 statusline '{"model":{"id":"x"}}'
@@ -164,7 +183,7 @@ printf '%s 1\n' "$DAYSTART" > "$HOME/.claude/usage-guard-day"
 printf '%s 15\n' $((NOW - 600)) > "$HOME/.claude/usage-guard-last"
 write_json "$(ultra_json 15)"
 statusline '{"model":{"id":"x"}}'
-eq "ultra: shows the recorded figure" "ultra · 7d 15% · day 4/7 · today 14% of 25% budget used" "$(plain "$out")"
+eq "ultra: shows the recorded figure" "ultra · 7d 15%$(rs seven_day) · day 4/7 · today 14% of 25% budget used" "$(plain "$out")"
 eq "...and does not move the last-reading time" "$((NOW - 600)) 15" "$(cat "$HOME/.claude/usage-guard-last")"
 
 echo "--- ultra plan: budget math and display"
@@ -172,9 +191,9 @@ new_home; set_conf plan=ultra
 ultra_week 4
 printf '%s 1\n' "$DAYSTART" > "$HOME/.claude/usage-guard-day"
 statusline "$(ultra_json 1)"
-eq "day 4 of 7 starting at 1%: budget 24.75 shows as 25" "ultra · 7d 1% · day 4/7 · today 0% of 25% budget used" "$(plain "$out")"
+eq "day 4 of 7 starting at 1%: budget 24.75 shows as 25" "ultra · 7d 1%$(rs seven_day) · day 4/7 · today 0% of 25% budget used" "$(plain "$out")"
 statusline "$(ultra_json 15)"
-eq "usage counts against today's budget" "ultra · 7d 15% · day 4/7 · today 14% of 25% budget used" "$(plain "$out")"
+eq "usage counts against today's budget" "ultra · 7d 15%$(rs seven_day) · day 4/7 · today 14% of 25% budget used" "$(plain "$out")"
 lacks "below 75% of the budget: no colour" "$out" "${ESC}["
 statusline "$(ultra_json 20)"
 has "75% of the budget: yellow" "$out" "${ESC}[33m"
@@ -232,7 +251,7 @@ guard Agent
 eq "a day that began with the week used up has no budget: refuses" 2 "$rc"
 has "no-budget refusal says so" "$gerr" "day has no budget"
 statusline "$(ultra_json 100)"
-eq "no-budget status line" "ultra · 7d 100% · day 4/7 · no budget left today" "$(plain "$out")"
+eq "no-budget status line" "ultra · 7d 100%$(rs seven_day) · day 4/7 · no budget left today" "$(plain "$out")"
 set_conf plan=ultra
 
 echo "--- ultra plan: where the day starts"
@@ -240,7 +259,7 @@ new_home; set_conf plan=ultra
 ultra_week 4
 printf '%s 5\n' $((DAYSTART - 600)) > "$HOME/.claude/usage-guard-last"
 statusline "$(ultra_json 8)"
-eq "day starts from the last reading before it began (5%)" "ultra · 7d 8% · day 4/7 · today 3% of 24% budget used" "$(plain "$out")"
+eq "day starts from the last reading before it began (5%)" "ultra · 7d 8%$(rs seven_day) · day 4/7 · today 3% of 24% budget used" "$(plain "$out")"
 eq "the day's start is recorded" "$DAYSTART 5" "$(cat "$HOME/.claude/usage-guard-day")"
 statusline "$(ultra_json 9)"
 has "the recorded start holds for the rest of the day" "$(plain "$out")" "today 4% of 24% budget used"
@@ -248,7 +267,7 @@ new_home; set_conf plan=ultra
 ultra_week 4
 printf '%s 50\n' $((START - 100)) > "$HOME/.claude/usage-guard-last"
 statusline "$(ultra_json 8)"
-eq "a last reading from the previous week is ignored" "ultra · 7d 8% · day 4/7 · today 0% of 23% budget used" "$(plain "$out")"
+eq "a last reading from the previous week is ignored" "ultra · 7d 8%$(rs seven_day) · day 4/7 · today 0% of 23% budget used" "$(plain "$out")"
 eq "the day then starts from the current figure" "$DAYSTART 8" "$(cat "$HOME/.claude/usage-guard-day")"
 new_home; set_conf plan=ultra
 ultra_week 4
@@ -258,7 +277,7 @@ eq "a reading taken after the day began is not a day start" "$DAYSTART 8" "$(cat
 new_home; set_conf plan=ultra
 ultra_week 1
 statusline "$(ultra_json 0)"
-eq "day 1 of 7 with nothing used: 14.29% budget shows as 14" "ultra · 7d 0% · day 1/7 · today 0% of 14% budget used" "$(plain "$out")"
+eq "day 1 of 7 with nothing used: 14.29% budget shows as 14" "ultra · 7d 0%$(rs seven_day) · day 1/7 · today 0% of 14% budget used" "$(plain "$out")"
 
 echo "--- bypass"
 new_home; set_conf plan=max
@@ -288,7 +307,7 @@ guard Agent
 eq "a rest-of-day flag touched today lets the launch through" 0 "$rc"
 has "the rest-of-day bypass is logged" "$(cat "$HOME/.claude/usage-guard-bypass.log")" "bypassed: five_hour window is at 95%"
 statusline "$(max_json 95 10)"
-eq "max: the status line says the guard is open until midnight" "max · 5h 95% · 7d 10% · guard open until 00:00" "$out"
+eq "max: the status line says the guard is open until midnight" "max · 5h 95%$(rs five_hour) · 7d 10%$(rs seven_day) · guard open until 00:00" "$out"
 now=$(date +%s)
 midnight=$((now - $(date +%H | sed 's/^0//;s/^$/0/') * 3600 - $(date +%M | sed 's/^0//;s/^$/0/') * 60 - $(date +%S | sed 's/^0//;s/^$/0/')))
 touch_at $((midnight - 60)) "$HOME/.claude/usage-guard-bypass-today"
@@ -296,7 +315,7 @@ guard Agent
 eq "max: a rest-of-day flag touched yesterday is ignored" 2 "$rc"
 has "refusal hands over the rest-of-day line too" "$gerr" "! touch ~/.claude/usage-guard-bypass-today"
 statusline "$(max_json 95 10)"
-eq "max: a closed guard adds nothing to the status line" "max · 5h 95% · 7d 10%" "$out"
+eq "max: a closed guard adds nothing to the status line" "max · 5h 95%$(rs five_hour) · 7d 10%$(rs seven_day)" "$out"
 new_home; set_conf plan=ultra
 ultra_week 4
 printf '%s 1\n' "$DAYSTART" > "$HOME/.claude/usage-guard-day"

@@ -43,9 +43,9 @@ On Linux, remove the crontab line yourself if you added one.
 
 | Plan | Enforced | Status line |
 |---|---|---|
-| Claude Pro (`pro`) | the 5-hour window and the weekly window, each at 90% | `pro · 5h 12% · 7d 34%` |
-| Claude Max (`max`) | the same | `max · 5h 12% · 7d 34%` |
-| Claude Ultra (`ultra`) | the weekly window at 90%, and the day's budget at 90% | `ultra · 7d 2% · day 4/7 · today 1% of 25% budget used` |
+| Claude Pro (`pro`) | the 5-hour window and the weekly window, each at 90% | `pro · 5h 12% (resets Thu 3:00 PM) · 7d 34% (resets Mon 1:00 AM)` |
+| Claude Max (`max`) | the same | `max · 5h 12% (resets Thu 3:00 PM) · 7d 34% (resets Mon 1:00 AM)` |
+| Claude Ultra (`ultra`) | the weekly window at 90%, and the day's budget at 90% | `ultra · 7d 2% (resets Mon 1:00 AM) · day 4/7 · today 1% of 25% budget used` |
 
 With `plan=auto` the guard reads the plan from the account record Claude Code keeps in `~/.claude.json` (`oauthAccount.organizationType` and `organizationRateLimitTier`), every time the status line or the hook runs. A login rewrites that record, so after you log out and in to an account on another plan, the next status-line refresh shows that plan's line and the guard enforces its windows. `claude_pro` reads as Pro, `claude_max` as Max, and `claude_ultra`, or `claude_max` with a rate-limit tier ending in `_20x`, as Ultra (an Ultra login has been seen reporting that pair). Logged out, or with a type it does not recognize, the guard falls back to Max. If the guess is wrong for your account, pin the plan by setting `plan=pro`, `plan=max` or `plan=ultra`, which outranks the login.
 
@@ -63,7 +63,7 @@ The weekly window is split into seven 24-hour days, counted back from the window
 budget = (100 - weekly % used when the day began) / (days remaining, including that day)
 ```
 
-Worked example: day 4 of 7 begins with 1% of the week used. Four days remain, counting day 4, so the budget is (100 - 1) / 4 = 24.75% of the week. The status line shows it rounded: `ultra · 7d 2% · day 4/7 · today 1% of 25% budget used`, where `today 1%` is the share of the week used since the day began and `25%` is the budget, both in percent of the week. The guard refuses new subagents once today's usage reaches 90% of the budget, here 22.3% of the week.
+Worked example: day 4 of 7 begins with 1% of the week used. Four days remain, counting day 4, so the budget is (100 - 1) / 4 = 24.75% of the week. The status line shows it rounded: `ultra · 7d 2% (resets Mon 1:00 AM) · day 4/7 · today 1% of 25% budget used`, where `today 1%` is the share of the week used since the day began and `25%` is the budget, both in percent of the week. The guard refuses new subagents once today's usage reaches 90% of the budget, here 22.3% of the week.
 
 Usage during a day counts against that day only. A light day raises the budget of every day after it, and a heavy day lowers it. A day that begins with the weekly window used up has no budget, and the guard refuses until the next day opens.
 
@@ -114,8 +114,9 @@ Skip the probe with `./install.sh --no-probe`. The guard still works; it starts 
 
 ## What the status line shows
 
-- `pro`, `max`: `max · 5h NN% · 7d NN%`, the usage of each window.
-- `ultra`: `ultra · 7d NN% · day N/7 · today NN% of NN% budget used`. `7d` is the week's usage, `day N/7` the day of the window now running, and the last two figures the share of the week used today and today's budget, in percent of the week. On a day with no budget it reads `no budget left today`.
+- `pro`, `max`: `max · 5h NN% (resets Thu 3:00 PM) · 7d NN% (resets Mon 1:00 AM)`, the usage of each window and when it next resets.
+- `ultra`: `ultra · 7d NN% (resets Mon 1:00 AM) · day N/7 · today NN% of NN% budget used`. `7d` is the week's usage and when the week resets, `day N/7` the day of the window now running, and the last two figures the share of the week used today and today's budget, in percent of the week. On a day with no budget it reads `no budget left today`.
+- A reset time is the local time of the window's `resets_at`, as `Mon 1:00 AM`. A window with no current reading (`?`, or one that has reset since the last reading) shows none.
 - Claude Code sends a session no usage figure until its first response, so a new window shows the last figure any session recorded (`~/.claude/usage-guard.json`) from the moment it opens, and keeps that file intact for the guard. Usage elsewhere since then (claude.ai, another device) appears after the first response. A window that has reset since, or a figure never recorded, shows as `?`.
 - On every refresh it also records the session's context-window reading (`context_window.used_percentage`, `context_window_size`, `total_input_tokens` and the time) in `~/.cache/claude-context/<session_id>.json`, one line of JSON. Claude Code gives that figure to the status line alone, so a hook that tells a session how full its window is reads it there. `CONTEXT_GAUGE_DIR` names another folder; the status line prints the same whether or not the write succeeds.
 

@@ -1,8 +1,8 @@
 #!/bin/sh
 # Status line: shows the plan's usage and records the JSON for guard.sh.
-#   pro, max: `max · 5h NN% · 7d NN%`
-#   ultra:    `ultra · 7d NN% · day N/7 · today NN% of NN% budget used`, both
-#             in percent of the week; yellow at daily_warn and red at the
+#   pro, max: `max · 5h NN% (resets Mon 1:00 AM) · 7d NN% (resets Mon 1:00 AM)`
+#   ultra:    `ultra · 7d NN% (resets Mon 1:00 AM) · day N/7 · today NN% of
+#             NN% budget used`, the last two in percent of the week; yellow at daily_warn and red at the
 #             daily limit or at 100% (over budget), whichever comes first,
 #             each a percentage of the day's budget. With daily=off the red
 #             still shows at 100%.
@@ -45,9 +45,18 @@ fi
 # open_note: the bypass suffix, or nothing while the guard is closed.
 open_note() { _b=$(bypass_ends); [ -n "$_b" ] && printf ' · guard open until %s' "$(fmt_epoch "$_b" %H:%M)"; return 0; }
 pct() { jq -r --argjson now "$(date +%s)" ".rate_limits.$1 | select((.resets_at // 0) > \$now) | .used_percentage // empty | floor" "$f" 2>/dev/null; }
+# resets <window>: ` (resets Mon 1:00 AM)`, the window's next reset in local
+# time with no leading zero on the hour, or nothing when no reading of a window
+# still running is recorded.
+resets() {
+  _r=$(jq -r --argjson now "$(date +%s)" ".rate_limits.$1.resets_at | numbers | select(. > \$now) | floor" "$f" 2>/dev/null)
+  [ -n "$_r" ] || return 0
+  _t=$(fmt_epoch "$_r" '%a %I:%M %p') || return 0
+  printf ' (resets %s)' "$(printf '%s' "$_t" | sed 's/ 0/ /')"
+}
 if [ "$plan" != ultra ]; then
   h5=$(pct five_hour) d7=$(pct seven_day)
-  printf '%s · 5h %s%% · 7d %s%%%s' "$plan" "${h5:-?}" "${d7:-?}" "$(open_note)"
+  printf '%s · 5h %s%%%s · 7d %s%%%s%s' "$plan" "${h5:-?}" "$(resets five_hour)" "${d7:-?}" "$(resets seven_day)" "$(open_note)"
   exit 0
 fi
 p=$(pace "$f" '"\(.day_start) \(.used) \(.day) \(.today|floor) \(.budget|round) \(.spent|round) \(.baseline)"')
@@ -68,7 +77,7 @@ warn=$(conf_get daily_warn 75) red=$(conf_get daily 90) color=""
 [ "$today" -ge "$red" ] && color='\033[31m'
 if [ "$budget" -gt 0 ]; then msg="today ${spent}% of ${budget}% budget used"; else msg="no budget left today"; fi
 # shellcheck disable=SC2059  # $color holds an escape sequence the format must interpret
-printf "ultra · 7d %s%% · day %s/7 · ${color}%s" "${used%.*}" "$day" "$msg"
+printf "ultra · 7d %s%%%s · day %s/7 · ${color}%s" "${used%.*}" "$(resets seven_day)" "$day" "$msg"
 [ -n "$color" ] && printf '\033[0m'
 printf '%s' "$(open_note)"
 exit 0
