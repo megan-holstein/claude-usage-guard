@@ -575,6 +575,50 @@ new_home; set_conf plan=pro
 guard_tp Agent
 eq "pro: no subagents dir passes" 0 "$rc"
 
+# --- headless_key: past the weekly limit, a launch goes headless ------------
+# A stand-in `security` that finds the item when FAKE_KEY_OK=1.
+mkdir -p "$TMPROOT/bin"
+printf '#!/bin/sh\n[ "$FAKE_KEY_OK" = 1 ]\n' > "$TMPROOT/bin/security"; chmod +x "$TMPROOT/bin/security"
+guard_p() {
+  jq -n --arg t "$1" --arg p "$2" '{tool_name:$t,tool_input:{prompt:$p,model:"opus"}}' > "$TMPROOT/in.json"
+  PATH="$TMPROOT/bin:$PATH" sh "$ROOT/guard.sh" < "$TMPROOT/in.json" > "$TMPROOT/out" 2> "$TMPROOT/err"
+  rc=$?
+  gerr=$(cat "$TMPROOT/err")
+}
+export FAKE_KEY_OK=1
+new_home; set_conf plan=ultra seven_day=95 daily=off headless_key=my-promo-key; write_json "$(max_json 0 96)"
+guard_p Agent "build it"
+eq "headless: past the weekly limit, Agent is redirected" 2 "$rc"
+has "...to headless.sh" "$gerr" "headless.sh --brief"
+has "...with the launch's model" "$gerr" "--model opus"
+has "...naming the key's item (a hyphenated name parses)" "$gerr" "my-promo-key"
+lacks "...with no bypass lines" "$gerr" "usage-guard-bypass"
+has "...and logged" "$(cat "$HOME/.claude/usage-guard-headless.log")" "redirected to headless"
+guard_p Agent "needs-session: drives the browser"
+eq "headless: needs-session meets the ordinary refusal" 2 "$rc"
+has "...with the timer" "$gerr" "SET A TIMER"
+guard_p Workflow ""
+has "headless: Workflow meets the ordinary refusal" "$gerr" "SET A TIMER"
+export USAGE_GUARD_HEADLESS=1; guard_p Agent "x"; unset USAGE_GUARD_HEADLESS
+eq "headless: a run headless.sh started is never refused" 0 "$rc"
+write_json "$(max_json 0 50)"
+guard_p Agent "x"
+eq "headless: under the limit, Agent runs in the session" 0 "$rc"
+new_home; set_conf plan=ultra seven_day=off daily=off headless_key=my-promo-key; write_json "$(max_json 0 99)"
+guard_p Agent "x"
+eq "headless: seven_day=off never redirects" 0 "$rc"
+new_home; set_conf plan=ultra seven_day=95 daily=off; write_json "$(max_json 0 96)"
+guard_p Agent "x"
+has "headless: no headless_key, the ordinary refusal" "$gerr" "SET A TIMER"
+FAKE_KEY_OK=0
+new_home; set_conf plan=ultra seven_day=95 daily=off headless_key=my-promo-key; write_json "$(max_json 0 96)"
+guard_p Agent "x"
+has "headless: a missing Keychain item, the ordinary refusal" "$gerr" "SET A TIMER"
+new_home; set_conf plan=max seven_day=95 headless_key=my-promo-key; write_json "$(max_json 96 10)"
+FAKE_KEY_OK=1; guard_p Agent "x"
+has "headless: the 5-hour window still refuses" "$gerr" "SET A TIMER"
+unset FAKE_KEY_OK
+
 echo
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]

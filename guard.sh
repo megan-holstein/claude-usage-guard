@@ -18,6 +18,9 @@ now=$(date +%s)
 input=$(cat)
 tool=$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null)
 case "$tool" in Agent|Workflow) ;; *) exit 0 ;; esac
+# A run headless.sh started bills an API key, not the subscription, so no
+# usage limit applies to the subagents it launches.
+[ "$USAGE_GUARD_HEADLESS" = 1 ] && exit 0
 # One subagent at a time on pro. Claude Code keeps each subagent's transcript
 # beside its session's, in <session>/subagents/agent-<id>.jsonl, with an
 # agent-<id>.meta.json that gains "finished": true when the subagent ends. A
@@ -42,7 +45,7 @@ if [ "$plan" = pro ] && [ "$(conf_get pro_sequential on)" != off ]; then
   fi
 fi
 [ -r "$f" ] || exit 0
-over=""; opens="it resets"
+over=""; over_w=""; opens="it resets"
 case "$plan" in ultra) windows=seven_day ;; *) windows="five_hour seven_day" ;; esac
 for w in $windows; do
   pct=$(jq -r ".rate_limits.$w.used_percentage // 0" "$f" 2>/dev/null)
@@ -50,7 +53,7 @@ for w in $windows; do
   [ "${reset%.*}" -gt "$now" ] 2>/dev/null || continue
   lim=$(conf_get "$w" 90)
   [ "$lim" = off ] && continue
-  [ "${pct%.*}" -ge "$lim" ] 2>/dev/null && { over="${w} window is at ${pct}% (limit ${lim}%)"; over_reset=${reset%.*}; }
+  [ "${pct%.*}" -ge "$lim" ] 2>/dev/null && { over="${w} window is at ${pct}% (limit ${lim}%)"; over_reset=${reset%.*}; over_w=$w; }
 done
 dlim=$(conf_get daily 90)
 if [ "$plan" = ultra ] && [ -z "$over" ] && [ "$dlim" != off ]; then
@@ -77,6 +80,25 @@ fi
 if [ "$USAGE_GUARD_BYPASS" = 1 ] || [ -n "$(bypass_ends)" ]; then
   echo "$(date '+%F %T') bypassed: $over" >> "$HOME/.claude/usage-guard-bypass.log"
   exit 0
+fi
+# Past the weekly limit, with headless_key set, an Agent launch is redirected
+# to a headless run billed to that API key instead of refused: the work goes
+# on and the subscription's week is left alone. A task that needs this
+# session (its browser or connector tools, or a fork of its conversation)
+# opts out with a first prompt line `needs-session: <reason>` and meets the
+# ordinary refusal below.
+if [ "$over_w" = seven_day ] && [ "$tool" = Agent ] && headless_key_ok; then
+  prompt=$(printf '%s' "$input" | jq -r '.tool_input.prompt // ""' 2>/dev/null)
+  case "$prompt" in
+    needs-session:*) ;;
+    *)
+      model=$(printf '%s' "$input" | jq -r '.tool_input.model // "sonnet"' 2>/dev/null)
+      echo "$(date '+%F %T') redirected to headless: $over" >> "$HOME/.claude/usage-guard-headless.log"
+      echo "Usage guard: the ${over}, so this subagent runs headless instead, billed to the API key in the Keychain item $(conf_get headless_key ""), not to the subscription. Do this now, without asking the user: write the prompt you gave this Agent call to a file in your scratchpad, unchanged except that it must stand alone (a headless run sees no conversation), then start it with the Bash tool, run_in_background true:
+$ug_dir/headless.sh --brief <brief file> --log <log file> --model ${model} --cwd <the directory the task works in>
+(--tools 'Bash,Read,Edit,Write,Grep,Glob' is the default; pass --tools to change it.) You are re-invoked when it exits; its last lines give the result, the cost and the session id, and the log holds the whole run. Verify its work as you would a subagent's. Launch further subagents the same way while the week stays past its limit. Only if this task needs this session itself (its browser or connector tools, or a fork of this conversation) retry the Agent call with the prompt's first line reading needs-session: <the reason>; the guard then treats it as over the limit." >&2
+      exit 2 ;;
+  esac
 fi
 reset_at=$(fmt_epoch "$over_reset" '%F %T' || echo unknown)
 [ -n "$reset_at" ] || reset_at=unknown

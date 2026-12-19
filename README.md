@@ -83,9 +83,24 @@ Keys in `~/.claude/usage-guard.conf`, one `key=value` per line, `#` starts a com
 | `daily` | `90` | percent of the day's budget (`ultra`) |
 | `daily_warn` | `75` | percent of the day's budget at which the status line turns yellow (`ultra`) |
 | `pro_sequential` | `on` | on `pro`, refuses a new subagent while another subagent of the same session is running; `off` allows several at once |
+| `headless_key` | none | the macOS Keychain item (`secret-tool` service on Linux) that holds an Anthropic API key; past the weekly limit, a subagent launch goes to a headless run billed to that key (see [Headless past the weekly limit](#headless-past-the-weekly-limit)) |
 | `probe_time` | derived | local time the day-start probe runs, `HH:MM` (`ultra`); written by `install.sh` |
 
 Any limit also accepts `off`, which disables that check: `daily=off`. Delete a line to return to its default.
+
+## Headless past the weekly limit
+
+With `headless_key` set, the weekly limit (`seven_day`) no longer stops subagents. The `Agent` launch is refused, and the refusal tells the agent to run the same task through `headless.sh` instead, in the background:
+
+```sh
+headless.sh --brief <prompt file> --log <log file> --model sonnet --cwd <dir> [--tools "Bash,Read,Edit,Write,Grep,Glob"]
+```
+
+`headless.sh` runs `claude -p` with `ANTHROPIC_API_KEY` set from the Keychain item. The run bills that key, not your subscription. The key goes into the child's environment only, never onto a command line or into the log. The run streams to the log as stream-json, and the script ends by printing the result, the cost and the session id.
+
+- **A guard against falling back to the subscription.** `headless.sh` refuses to start when the item holds no key. It stops the run at once if its first event shows any credential but the key.
+- **Tasks that need the session.** A headless run has no claude.ai connectors and no browser tools, and it can't fork the conversation. A task that needs any of these opts out by starting its prompt with `needs-session: <reason>`. The guard then refuses that launch as it would without a key: a timer and the two bypass lines.
+- **What it doesn't cover.** `Workflow` launches, the 5-hour window and the day's budget keep their ordinary refusals. Subagents that a headless run launches are never refused (`USAGE_GUARD_HEADLESS=1`). Each redirect is logged to `~/.claude/usage-guard-headless.log`.
 
 ## Bypass
 

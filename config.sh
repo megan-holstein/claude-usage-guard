@@ -13,6 +13,10 @@
 #                            lets pro launch subagents side by side
 #   probe_time=00:59         local time the day-start probe runs (ultra);
 #                            install.sh derives it, probe.sh reads it
+#   headless_key=<service>   the Keychain item (macOS; secret-tool on Linux)
+#                            holding an Anthropic API key: past the weekly
+#                            limit, a subagent launch is redirected to a
+#                            headless run billed to that key (headless.sh)
 # A limit is a percentage or `off`; each defaults to 90 (daily_warn to 75).
 # The user opens the guard with a flag file (bypass_ends, below).
 # shellcheck disable=SC2034  # the variables below are read by the scripts that source this file
@@ -20,7 +24,7 @@ conf="$HOME/.claude/usage-guard.conf"
 ug_dir=$(dirname "$0")
 conf_get() {
   _v=""
-  [ -r "$conf" ] && _v=$(sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*([A-Za-z0-9:]+)[[:space:]]*(#.*)?$/\1/p" "$conf" | tail -1)
+  [ -r "$conf" ] && _v=$(sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*([A-Za-z0-9:._-]+)[[:space:]]*(#.*)?$/\1/p" "$conf" | tail -1)
   echo "${_v:-$2}"
 }
 # detect_plan: the plan of the account Claude Code is logged in to, read from
@@ -93,4 +97,15 @@ bypass_ends() {
   fi
   [ "$_end" -gt 0 ] && echo "$_end"
   return 0
+}
+# headless_key_ok: true when headless_key names a key the user can read. Only
+# the item's presence is checked here; the secret is read by headless.sh alone.
+headless_key_ok() {
+  _k=$(conf_get headless_key "")
+  [ -n "$_k" ] || return 1
+  if command -v security >/dev/null 2>&1; then
+    security find-generic-password -s "$_k" >/dev/null 2>&1
+  elif command -v secret-tool >/dev/null 2>&1; then
+    [ -n "$(secret-tool lookup service "$_k" 2>/dev/null)" ]
+  else return 1; fi
 }
